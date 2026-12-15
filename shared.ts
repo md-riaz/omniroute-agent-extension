@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execSync } from "node:child_process";
 import { registerGatewayTelemetry } from "./telemetry.ts";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -252,7 +252,8 @@ function readModelsJson(agentHome: string): any {
 
 // ─── HTTP ─────────────────────────────────────────────────────────────────────
 function runApiKeyCommand(command: string): string {
-	const output = execFileSync("/bin/sh", ["-c", command], {
+	// execSync runs the command through the platform shell: /bin/sh on POSIX, cmd.exe (ComSpec) on Windows.
+	const output = execSync(command, {
 		encoding: "utf8",
 		timeout: 3_000,
 		maxBuffer: 8 * 1024,
