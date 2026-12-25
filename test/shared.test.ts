@@ -77,7 +77,10 @@ test("expands a leading ~ in the agent-home env var", async () => {
   const envName = "OMNIROUTE_TEST_TILDE_HOME";
   const previousHome = process.env[envName];
   const previousUserHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
   process.env.HOME = home;
+  // os.homedir() reads USERPROFILE (not HOME) on Windows.
+  process.env.USERPROFILE = home;
   process.env[envName] = "~/.pi-alt";
 
   const registrations: Array<{ name: string; config: any }> = [];
@@ -114,6 +117,8 @@ test("expands a leading ~ in the agent-home env var", async () => {
     else process.env[envName] = previousHome;
     if (previousUserHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousUserHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
     rmSync(home, { recursive: true, force: true });
   }
 });
