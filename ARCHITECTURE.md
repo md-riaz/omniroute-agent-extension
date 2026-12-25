@@ -102,7 +102,7 @@ const RESPONSES_API = "openai-responses";
 
 The extension does not proxy or rewrite inference requests. The host sends requests directly to OmniRoute and handles SSE, tool calls/results, usage, and errors. `/omni test` selects the configured endpoint; its Responses smoke request validates the standard completed response and extracts output text from message content. Errors are not retried through the other transport.
 
-The catalog excludes known native-only `chatgpt-web-codex` / `cgpt-codex` IDs and catalog metadata. Those routes require verified Codex client identity and thread/turn context. Generic Responses does not fulfill that contract. Unknown server-side combo/alias composition cannot be inferred from model ID alone.
+The catalog excludes known native-only `chatgpt-web-codex` / `cgpt-codex` IDs and catalog metadata. Those routes require verified Codex client identity and thread/turn context. Generic Responses does not fulfill that contract. Unknown server-side combo/alias composition cannot be inferred from model ID alone. The `/omni test` and targeted `/omni models` commands refuse known explicit native-only IDs before dispatch, and model selection warns on a stale known route.
 
 ## Gateway telemetry
 

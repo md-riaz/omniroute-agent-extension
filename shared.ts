@@ -471,7 +471,7 @@ async function fetchSyncedModels(config: OmniConfig, agentHome?: string): Promis
 		const id = typeof m === "string" ? m : m?.id;
 		if (typeof id !== "string" || !id || !isPiChatModel(m)) continue;
 		// Generic clients cannot use the native-only browser bridge on either API.
-		if (isNativeOnlyResponsesModel(m)) continue;
+		if (isNativeCodexWebModel(m)) continue;
 
 		const synced: SyncedModel = { id, name: m.name ?? id, owned_by: m.owned_by };
 
@@ -539,19 +539,27 @@ function usesResponses(id: unknown, config: OmniConfig): boolean {
 	return typeof id === "string" && (config.responsesModels ?? []).some((pattern) => globMatches(id, pattern));
 }
 
-function isNativeOnlyResponsesId(value: unknown): boolean {
+function isNativeCodexWebIdentifier(value: unknown): boolean {
 	if (typeof value !== "string") return false;
 	const prefix = value.trim().toLowerCase().split("/", 1)[0];
 	return prefix === "chatgpt-web-codex" || prefix === "cgpt-codex";
 }
 
-function isNativeOnlyResponsesModel(model: OmniApiModel | string): boolean {
-	return typeof model === "string" ? isNativeOnlyResponsesId(model)
-		: !!model && [model.id, model.owned_by, model.provider, model.parent].some(isNativeOnlyResponsesId);
+function isNativeCodexWebModel(model: OmniApiModel | string): boolean {
+	return typeof model === "string" ? isNativeCodexWebIdentifier(model)
+		: !!model && [model.id, model.owned_by, model.provider, model.parent].some(isNativeCodexWebIdentifier);
 }
 
+function isExplicitNativeCodexWebModel(model: string, config: OmniConfig): boolean {
+	const prefix = `${config.providerName}/`;
+	return isNativeCodexWebIdentifier(model) ||
+		(model.startsWith(prefix) && isNativeCodexWebIdentifier(model.slice(prefix.length)));
+}
+
+const NATIVE_CODEX_WEB_UNSUPPORTED = "ChatGPT Web (Codex) is unsupported in this extension: OmniRoute requires a verified native Codex client using /v1/responses with thread/turn metadata. Use the official Codex CLI for that bridge, or select an available chatgpt-web/* (standard ChatGPT Web) or codex/* / cx/* model and run /omni sync.";
+
 function modelApi(id: unknown, config: OmniConfig): ModelApi {
-	return usesResponses(id, config) && !isNativeOnlyResponsesId(id) ? RESPONSES_API : PROVIDER_API;
+	return usesResponses(id, config) && !isNativeCodexWebIdentifier(id) ? RESPONSES_API : PROVIDER_API;
 }
 
 function shouldIncludeModel(id: string, config: OmniConfig): boolean {
@@ -614,7 +622,7 @@ function reloadProviderFromModelsJson(pi: OmniPI, agentHome: string, config: Omn
 		if (Array.isArray(provider.models)) {
 			let changed = false;
 			provider.models = provider.models.filter((model: OmniApiModel) => {
-				if (!isNativeOnlyResponsesModel(model)) return true;
+				if (!isNativeCodexWebModel(model)) return true;
 				changed = true;
 				return false;
 			}).map((model: any) => {
@@ -755,10 +763,7 @@ async function runSetup(ctx: any, pi: OmniPI, agentHome: string): Promise<OmniCo
 }
 
 async function testChat(config: OmniConfig, model: string, agentHome?: string): Promise<string> {
-	const hostPrefix = `${config.providerName}/`;
-	if (isNativeOnlyResponsesId(model) || (model.startsWith(hostPrefix) && isNativeOnlyResponsesId(model.slice(hostPrefix.length)))) {
-		throw new Error("ChatGPT Web (Codex) requires a verified native Codex client; generic Responses and Chat Completions are unsupported for that bridge.");
-	}
+	if (isExplicitNativeCodexWebModel(model, config)) throw new Error(NATIVE_CODEX_WEB_UNSUPPORTED);
 	if (modelApi(model, config) === RESPONSES_API) {
 		const response = await requestJson(config, "/v1/responses", {
 			method: "POST",
@@ -880,6 +885,10 @@ export async function createOmniExtension(pi: OmniPI, opts: AgentHomeOptions): P
 
 	pi.on("model_select", async (event: any, ctx: any) => {
 		const id = event.model?.id;
+		if (event.model?.provider === config.providerName && typeof id === "string" && isExplicitNativeCodexWebModel(id, config)) {
+			ctx.ui.notify(NATIVE_CODEX_WEB_UNSUPPORTED, "warning");
+			return;
+		}
 		if (id) ctx.ui.setStatus("omni", `→ ${id}`);
 	});
 
@@ -974,6 +983,7 @@ export async function createOmniExtension(pi: OmniPI, opts: AgentHomeOptions): P
 				}
 
 				if (sub === "models") {
+					if (isExplicitNativeCodexWebModel(rest.join(" "), config)) return ctx.ui.notify(NATIVE_CODEX_WEB_UNSUPPORTED, "warning");
 					const models = await discoverModels(config, agentHome).catch(() => []);
 					return ctx.ui.notify(
 						[`OmniRoute models (${models.length})`, "", ...modelLines(models, rest.join(" "))].join("\n"),

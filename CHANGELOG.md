@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Exclude the native-only ChatGPT Web (Codex) bridge from agent catalogs and give a clear compatibility diagnostic for known direct model IDs (#38); preserve regular ChatGPT Web and Codex routes.
 - Capture nested usage in standard Responses terminal SSE events without changing the stream or overriding gateway metrics.
 - Capture streaming `usage.tokens_per_second` as each SSE chunk arrives, so a client that stops at `data: [DONE]` still reports OmniRoute tok/s.
 - Use one Pi-compatible entrypoint that selects Prime's agent home through `PRIME_AGENT_CODING_AGENT_DIR`, otherwise Pi's. This prevents duplicate OmniRoute tools and commands while preserving direct GitHub installation for Pi, OMP, and Prime Agent.

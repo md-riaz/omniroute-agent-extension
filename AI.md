@@ -57,7 +57,7 @@ const PROVIDER_API = "openai-completions";
 const RESPONSES_API = "openai-responses";
 ```
 
-The `responsesModels` config (env override `OMNIROUTE_RESPONSES_MODELS`) and `usesResponses()` / `modelApi()` select the model API. Keep that opt-in explicit, including when reloading the cache; do not infer generic support from provider metadata or manufacture verified Codex client identity. `isNativeOnlyResponsesModel()` keeps known native-only routes out of the generic model catalog independently of opt-in. The extension does not proxy inference requests. The host sends requests directly to OmniRoute, preserving native SSE streaming and native `tool_calls`.
+The `responsesModels` config (env override `OMNIROUTE_RESPONSES_MODELS`) and `usesResponses()` / `modelApi()` select the model API. Keep that opt-in explicit, including when reloading the cache; do not infer generic support from provider metadata or manufacture verified Codex client identity. `isNativeCodexWebModel()` keeps known native-only routes out of the generic model catalog independently of opt-in; `isExplicitNativeCodexWebModel()` diagnoses known direct tests, searches and stale selections. Keep ordinary ChatGPT Web and Codex (`chatgpt-web`, `codex`, `cx`) available. The extension does not proxy inference requests. The host sends requests directly to OmniRoute, preserving native SSE streaming and native `tool_calls`.
 
 ### Prime Agent manifest behavior
 
