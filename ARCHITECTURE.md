@@ -119,7 +119,7 @@ The stream wrapper passes chunks through unchanged. It never derives tok/s from 
 
 ## Model persistence
 
-`persistModelsJson()` preserves existing `models.json` content and replaces only `providers[providerName]`. Legacy catalog entries from earlier Pi-only releases are normalized to `openai-completions` on load unless their model ID is explicitly opted into standard Responses.
+`persistModelsJson()` preserves existing `models.json` content and replaces only `providers[providerName]`. Manual sync and cached startup use `writeModelsJsonAtomic()`: validate regular targets before reading, create an exclusive restrictive temporary file beside the target, write and sync it, preserve an existing mode, then rename. Failures before replacement preserve the original; temporary files are cleaned up. Existing valid symlinks resolve to their regular target without replacing the link. Dangling/nonregular targets, hard-linked replacements and POSIX replacements with a different owner/group are refused. Existing permission bits are preserved; filesystem ACL/extended-attribute preservation and Windows ACL inheritance have not been qualified. Malformed existing JSON is not replaced. This is atomic replacement, not cross-process locking or a power-loss guarantee. As before, a manual sync can update the in-memory registration even if persisting it subsequently fails. Legacy catalog entries from earlier Pi-only releases are normalized to `openai-completions` on load unless their model ID is explicitly opted into standard Responses.
 
 ## Health checks
 

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { execSync } from "node:child_process";
 import { registerGatewayTelemetry } from "./telemetry.ts";
 import { homedir } from "node:os";
@@ -247,9 +248,29 @@ function saveConfig(agentHome: string, config: OmniConfig): void {
 	writeFileSync(path, JSON.stringify(sanitizeConfig(config), null, 2));
 }
 
+// Resolve a valid existing regular file before reading it (a FIFO may block).
+// Preserve intentional symlink identity; dangling/nonregular targets fail closed.
+function resolveCatalogTarget(path: string): { target: string; existing?: Stats } {
+	let existing: Stats;
+	try {
+		existing = lstatSync(path);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { target: path };
+		throw error;
+	}
+	let target = path;
+	if (existing.isSymbolicLink()) {
+		target = realpathSync(path);
+		existing = statSync(target);
+	}
+	if (!existing.isFile()) throw new Error("Cannot use nonregular models.json target");
+	return { target, existing };
+}
+
 function readModelsJson(agentHome: string): any {
 	try {
-		return JSON.parse(readFileSync(modelsJsonPath(agentHome), "utf8"));
+		const { target, existing } = resolveCatalogTarget(modelsJsonPath(agentHome));
+		return existing ? JSON.parse(readFileSync(target, "utf8")) : {};
 	} catch {
 		return {};
 	}
@@ -588,16 +609,58 @@ function buildProviderEntry(config: OmniConfig, models: ProviderModelConfig[]): 
 	};
 }
 
+// Replace a fully written catalog; never truncate or unlink the current one.
+// Exclusive temporary creation and rename are on the resolved target filesystem.
+function writeModelsJsonAtomic(path: string, file: unknown): void {
+	const { target, existing } = resolveCatalogTarget(path);
+	if (existing) {
+		if (existing.nlink > 1) throw new Error("Cannot atomically replace hard-linked models.json target");
+		// Retain the prior writer's file-permission check rather than treating
+		// a writable parent directory as permission to reconfigure a read-only file.
+		accessSync(target, constants.W_OK);
+	}
+	const temporary = join(dirname(target), `.models.json.${randomUUID()}.tmp`);
+	let fd: number | undefined;
+	let created = false;
+	try {
+		fd = openSync(temporary, "wx", 0o600);
+		created = true;
+		if (existing && process.platform !== "win32") {
+			const replacement = fstatSync(fd);
+			if (replacement.uid !== existing.uid || replacement.gid !== existing.gid) {
+				throw new Error("Cannot atomically replace models.json with a different owner or group");
+			}
+		}
+		writeFileSync(fd, JSON.stringify(file, null, 2));
+		// Preserve an existing mode exactly (the open mode is subject to umask).
+		if (existing) fchmodSync(fd, existing.mode & 0o777);
+		fsyncSync(fd);
+		closeSync(fd);
+		fd = undefined;
+		renameSync(temporary, target);
+		created = false;
+	} finally {
+		if (fd !== undefined) {
+			try { closeSync(fd); } catch {}
+		}
+		if (created) {
+			try { unlinkSync(temporary); } catch {}
+		}
+	}
+}
+
 function persistModelsJson(agentHome: string, config: OmniConfig, models: ProviderModelConfig[]): void {
 	const path = modelsJsonPath(agentHome);
-	let file: any = {};
-	try {
-		file = JSON.parse(readFileSync(path, "utf8"));
-	} catch {}
-	if (!file.providers) file.providers = {};
+	const { target, existing } = resolveCatalogTarget(path);
+	// Only a genuinely absent catalog can start empty. Invalid or inaccessible
+	// existing content must never be replaced with a fresh OmniRoute catalog.
+	const file: any = existing ? JSON.parse(readFileSync(target, "utf8")) : {};
+	if (!file || typeof file !== "object" || Array.isArray(file)) throw new Error("Invalid models.json catalog object");
+	if (file.providers === undefined) file.providers = {};
+	if (!file.providers || typeof file.providers !== "object" || Array.isArray(file.providers)) throw new Error("Invalid models.json providers object");
 	file.providers[config.providerName] = buildProviderEntry(config, models);
 	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, JSON.stringify(file, null, 2));
+	writeModelsJsonAtomic(path, file);
 }
 
 async function registerOmniProvider(pi: OmniPI, agentHome: string, config: OmniConfig): Promise<ProviderModelConfig[]> {
@@ -636,7 +699,7 @@ function reloadProviderFromModelsJson(pi: OmniPI, agentHome: string, config: Omn
 			});
 			if (changed) {
 				try {
-					writeFileSync(modelsJsonPath(agentHome), JSON.stringify(file, null, 2));
+					writeModelsJsonAtomic(modelsJsonPath(agentHome), file);
 				} catch (error) {
 					appendConnectionLog(agentHome, { event: "catalog-transport-update", ok: false, error: errorBrief(error) });
 				}

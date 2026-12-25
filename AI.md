@@ -23,6 +23,10 @@ It does four jobs:
 | `telemetry.ts` | Gateway telemetry parsing for headers, JSON bodies, and final streaming SSE usage. Never invents tok/s from latency. |
 | `test/shared.test.ts` | Shared extension tests. |
 | `test/telemetry.test.ts` | Telemetry parser and streaming capture tests. |
+| `test/native-route.test.ts` | Native-only route exclusions, stale cache cleanup and atomic catalog persistence safeguards. |
+| `test/responses-routing.test.ts` | Loopback endpoint routing and Pi/Prime/OMP extension entrypoint compatibility. |
+| `test/responses-selection.test.ts` | Explicit Responses opt-in, cache re-derivation and default Chat Completions regression coverage. |
+| `test/omp-responses.integration.ts` | Opt-in real OMP SDK loopback streaming, tool calls/results, usage and error qualification (Bun). |
 | `README.md` | User-facing install/setup/usage docs. |
 | `ARCHITECTURE.md` | Data flow and routing docs. |
 | `AGENTS.md` | Mandatory instructions for AI agents editing this repo. |
@@ -74,7 +78,7 @@ Read in this order:
 5. `normalizeCost()` — maps OmniRoute `pricing` into host model `cost`.
 6. `discoverModels()` — combines auto models with synced models.
 7. `buildProviderModelConfig()` — converts a synced model into host provider config.
-8. `persistModelsJson()` — updates only `providers[providerName]` in `models.json`.
+8. `persistModelsJson()` — updates only `providers[providerName]` in `models.json`. Uses `writeModelsJsonAtomic()` for both sync and cached startup; never truncate the original on failure or overwrite malformed catalog content.
 9. `reloadProviderFromModelsJson()` — reloads persisted catalog, derives transport from current config, normalizes legacy API identifiers and saves changed opt-ins.
    The real SDK fixture is `test/omp-responses.integration.ts`; run it separately with Bun. Gateway telemetry reads terminal Responses nested usage without changing the stream.
 10. `checkHealth()` / `isOmniRouteReachableHttpStatus()` — treat HTTP `< 500` as reachable.

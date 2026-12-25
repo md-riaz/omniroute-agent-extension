@@ -71,7 +71,7 @@ Config is saved to:
 | `pi` | `~/.pi/agent/omniroute-agent-extension/config.json` |
 | Prime Agent | `~/.prime/agent/omniroute-agent-extension/config.json` |
 
-Synced models are written to `~/.omp/agent/models.json`, `~/.pi/agent/models.json`, or `~/.prime/agent/models.json` and reloaded on startup without a network call.
+Synced models are written to `~/.omp/agent/models.json`, `~/.pi/agent/models.json`, or `~/.prime/agent/models.json` and reloaded on startup without a network call. Catalog updates use atomic file replacement, preserving unrelated providers and existing valid symbolic links. Malformed existing files, dangling links and nonregular or hard-linked replacement targets are refused rather than overwritten. POSIX replacements also require matching owner/group; file mode is retained, not a guarantee of ACL inheritance.
 
 ## Commands
 
