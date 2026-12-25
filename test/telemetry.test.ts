@@ -163,3 +163,19 @@ test("fetch wrapper captures streaming usage when the consumer cancels before fl
   assert.equal(seen.at(-1)?.tokensPerSecond, 19.75);
   assert.equal(seen.at(-1)?.model, "stream-model");
 });
+
+test("captures standard Responses completed event nested usage and preserves SSE bytes", async () => {
+  const seen: Array<{ model?: string; tokensIn?: number; tokensOut?: number; tokensPerSecond?: number }> = [];
+  const sse = [
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hi"}\n\n',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"model":"response-model","status":"completed","usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12,"tokens_per_second":12.5}}}\n\n',
+  ].join("");
+  const inner = (async () => new Response(sse, { headers: { "content-type": "text/event-stream", "x-omniroute-model": "routed-model" } })) as typeof fetch;
+  const wrapped = wrapFetchCaptureTelemetry(inner, (t) => { seen.push(t); }, { serverUrl: "https://omniroute.example" });
+  const res = await wrapped("https://omniroute.example/v1/responses");
+  assert.equal(await res.text(), sse);
+  assert.equal(seen.at(-1)?.tokensIn, 8);
+  assert.equal(seen.at(-1)?.tokensOut, 4);
+  assert.equal(seen.at(-1)?.tokensPerSecond, 12.5);
+  assert.equal(seen.at(-1)?.model, "routed-model", "explicit gateway headers still take precedence");
+});

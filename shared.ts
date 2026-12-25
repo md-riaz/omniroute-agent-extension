@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { execSync } from "node:child_process";
 import { registerGatewayTelemetry } from "./telemetry.ts";
 import { homedir } from "node:os";
@@ -41,6 +42,7 @@ interface OmniConfig {
 	autoSyncIntervalMinutes?: number;
 	includeModels?: string[];
 	excludeModels?: string[];
+	responsesModels?: string[];
 }
 
 interface OmniApiModel {
@@ -61,6 +63,7 @@ interface OmniApiModel {
 	pricing?: { input?: number; output?: number; cached?: number; cache_creation?: number };
 	type?: string;
 	provider?: string;
+	parent?: string;
 }
 
 type SyncedModel = {
@@ -77,7 +80,7 @@ type SyncedModel = {
 type ProviderModelConfig = {
 	id: string;
 	name: string;
-	api: string;
+	api: ModelApi;
 	reasoning: boolean;
 	input: string[];
 	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
@@ -87,6 +90,8 @@ type ProviderModelConfig = {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const PROVIDER_API = "openai-completions";
+const RESPONSES_API = "openai-responses";
+type ModelApi = typeof PROVIDER_API | typeof RESPONSES_API;
 const AUTO_MODELS = [
 	"auto",
 	"auto/coding",
@@ -218,6 +223,7 @@ export function sanitizeConfig(input: Partial<OmniConfig>): OmniConfig {
 		),
 		includeModels: parseModelGlobs(process.env.OMNIROUTE_INCLUDE_MODELS ?? input.includeModels),
 		excludeModels: parseModelGlobs(process.env.OMNIROUTE_EXCLUDE_MODELS ?? input.excludeModels),
+		responsesModels: parseModelGlobs(process.env.OMNIROUTE_RESPONSES_MODELS ?? input.responsesModels),
 	};
 }
 
@@ -242,9 +248,29 @@ function saveConfig(agentHome: string, config: OmniConfig): void {
 	writeFileSync(path, JSON.stringify(sanitizeConfig(config), null, 2));
 }
 
+// Resolve a valid existing regular file before reading it (a FIFO may block).
+// Preserve intentional symlink identity; dangling/nonregular targets fail closed.
+function resolveCatalogTarget(path: string): { target: string; existing?: Stats } {
+	let existing: Stats;
+	try {
+		existing = lstatSync(path);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { target: path };
+		throw error;
+	}
+	let target = path;
+	if (existing.isSymbolicLink()) {
+		target = realpathSync(path);
+		existing = statSync(target);
+	}
+	if (!existing.isFile()) throw new Error("Cannot use nonregular models.json target");
+	return { target, existing };
+}
+
 function readModelsJson(agentHome: string): any {
 	try {
-		return JSON.parse(readFileSync(modelsJsonPath(agentHome), "utf8"));
+		const { target, existing } = resolveCatalogTarget(modelsJsonPath(agentHome));
+		return existing ? JSON.parse(readFileSync(target, "utf8")) : {};
 	} catch {
 		return {};
 	}
@@ -464,7 +490,9 @@ async function fetchSyncedModels(config: OmniConfig, agentHome?: string): Promis
 
 	for (const m of rawModels) {
 		const id = typeof m === "string" ? m : m?.id;
-		if (!id || !isPiChatModel(m)) continue;
+		if (typeof id !== "string" || !id || !isPiChatModel(m)) continue;
+		// Generic clients cannot use the native-only browser bridge on either API.
+		if (isNativeCodexWebModel(m)) continue;
 
 		const synced: SyncedModel = { id, name: m.name ?? id, owned_by: m.owned_by };
 
@@ -495,11 +523,11 @@ async function fetchSyncedModels(config: OmniConfig, agentHome?: string): Promis
 		.map(({ owned_by: _owned_by, ...rest }) => rest);
 }
 
-function buildProviderModelConfig(m: SyncedModel): ProviderModelConfig {
+function buildProviderModelConfig(m: SyncedModel, config: OmniConfig): ProviderModelConfig {
 	return {
 		id: m.id,
 		name: m.name,
-		api: PROVIDER_API,
+		api: modelApi(m.id, config),
 		reasoning: m.reasoning ?? false,
 		input: m.input ?? ["text"],
 		cost: m.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -508,11 +536,11 @@ function buildProviderModelConfig(m: SyncedModel): ProviderModelConfig {
 	};
 }
 
-function buildAutoModel(id: string): ProviderModelConfig {
+function buildAutoModel(id: string, config: OmniConfig): ProviderModelConfig {
 	return {
 		id,
 		name: id,
-		api: PROVIDER_API,
+		api: modelApi(id, config),
 		reasoning: id === "auto/coding" || id === "auto/smart",
 		input: ["text", "image"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -526,6 +554,35 @@ function globMatches(value: string, pattern: string): boolean {
 	return new RegExp(`^${escaped}$`).test(value);
 }
 
+// Explicit per-model opt-in, independent of include/exclude filters. Never infer
+// a generic client transport from provider names or reasoning flags.
+function usesResponses(id: unknown, config: OmniConfig): boolean {
+	return typeof id === "string" && (config.responsesModels ?? []).some((pattern) => globMatches(id, pattern));
+}
+
+function isNativeCodexWebIdentifier(value: unknown): boolean {
+	if (typeof value !== "string") return false;
+	const prefix = value.trim().toLowerCase().split("/", 1)[0];
+	return prefix === "chatgpt-web-codex" || prefix === "cgpt-codex";
+}
+
+function isNativeCodexWebModel(model: OmniApiModel | string): boolean {
+	return typeof model === "string" ? isNativeCodexWebIdentifier(model)
+		: !!model && [model.id, model.owned_by, model.provider, model.parent].some(isNativeCodexWebIdentifier);
+}
+
+function isExplicitNativeCodexWebModel(model: string, config: OmniConfig): boolean {
+	const prefix = `${config.providerName}/`;
+	return isNativeCodexWebIdentifier(model) ||
+		(model.startsWith(prefix) && isNativeCodexWebIdentifier(model.slice(prefix.length)));
+}
+
+const NATIVE_CODEX_WEB_UNSUPPORTED = "ChatGPT Web (Codex) is unsupported in this extension: OmniRoute requires a verified native Codex client using /v1/responses with thread/turn metadata. Use the official Codex CLI for that bridge, or select an available chatgpt-web/* (standard ChatGPT Web) or codex/* / cx/* model and run /omni sync.";
+
+function modelApi(id: unknown, config: OmniConfig): ModelApi {
+	return usesResponses(id, config) && !isNativeCodexWebIdentifier(id) ? RESPONSES_API : PROVIDER_API;
+}
+
 function shouldIncludeModel(id: string, config: OmniConfig): boolean {
 	const includes = config.includeModels ?? [];
 	const excludes = config.excludeModels ?? [];
@@ -537,8 +594,8 @@ function shouldIncludeModel(id: string, config: OmniConfig): boolean {
 async function discoverModels(config: OmniConfig, agentHome?: string): Promise<ProviderModelConfig[]> {
 	const synced = (await fetchSyncedModels(config, agentHome)).filter((m) => shouldIncludeModel(m.id, config));
 	const syncedIds = new Set(synced.map((m) => m.id));
-	const autoModels = AUTO_MODELS.filter((id) => !syncedIds.has(id) && shouldIncludeModel(id, config)).map(buildAutoModel);
-	return [...autoModels, ...synced.map(buildProviderModelConfig)];
+	const autoModels = AUTO_MODELS.filter((id) => !syncedIds.has(id) && shouldIncludeModel(id, config)).map((id) => buildAutoModel(id, config));
+	return [...autoModels, ...synced.map((model) => buildProviderModelConfig(model, config))];
 }
 
 function buildProviderEntry(config: OmniConfig, models: ProviderModelConfig[]): any {
@@ -552,16 +609,58 @@ function buildProviderEntry(config: OmniConfig, models: ProviderModelConfig[]): 
 	};
 }
 
+// Replace a fully written catalog; never truncate or unlink the current one.
+// Exclusive temporary creation and rename are on the resolved target filesystem.
+function writeModelsJsonAtomic(path: string, file: unknown): void {
+	const { target, existing } = resolveCatalogTarget(path);
+	if (existing) {
+		if (existing.nlink > 1) throw new Error("Cannot atomically replace hard-linked models.json target");
+		// Retain the prior writer's file-permission check rather than treating
+		// a writable parent directory as permission to reconfigure a read-only file.
+		accessSync(target, constants.W_OK);
+	}
+	const temporary = join(dirname(target), `.models.json.${randomUUID()}.tmp`);
+	let fd: number | undefined;
+	let created = false;
+	try {
+		fd = openSync(temporary, "wx", 0o600);
+		created = true;
+		if (existing && process.platform !== "win32") {
+			const replacement = fstatSync(fd);
+			if (replacement.uid !== existing.uid || replacement.gid !== existing.gid) {
+				throw new Error("Cannot atomically replace models.json with a different owner or group");
+			}
+		}
+		writeFileSync(fd, JSON.stringify(file, null, 2));
+		// Preserve an existing mode exactly (the open mode is subject to umask).
+		if (existing) fchmodSync(fd, existing.mode & 0o777);
+		fsyncSync(fd);
+		closeSync(fd);
+		fd = undefined;
+		renameSync(temporary, target);
+		created = false;
+	} finally {
+		if (fd !== undefined) {
+			try { closeSync(fd); } catch {}
+		}
+		if (created) {
+			try { unlinkSync(temporary); } catch {}
+		}
+	}
+}
+
 function persistModelsJson(agentHome: string, config: OmniConfig, models: ProviderModelConfig[]): void {
 	const path = modelsJsonPath(agentHome);
-	let file: any = {};
-	try {
-		file = JSON.parse(readFileSync(path, "utf8"));
-	} catch {}
-	if (!file.providers) file.providers = {};
+	const { target, existing } = resolveCatalogTarget(path);
+	// Only a genuinely absent catalog can start empty. Invalid or inaccessible
+	// existing content must never be replaced with a fresh OmniRoute catalog.
+	const file: any = existing ? JSON.parse(readFileSync(target, "utf8")) : {};
+	if (!file || typeof file !== "object" || Array.isArray(file)) throw new Error("Invalid models.json catalog object");
+	if (file.providers === undefined) file.providers = {};
+	if (!file.providers || typeof file.providers !== "object" || Array.isArray(file.providers)) throw new Error("Invalid models.json providers object");
 	file.providers[config.providerName] = buildProviderEntry(config, models);
 	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, JSON.stringify(file, null, 2));
+	writeModelsJsonAtomic(path, file);
 }
 
 async function registerOmniProvider(pi: OmniPI, agentHome: string, config: OmniConfig): Promise<ProviderModelConfig[]> {
@@ -580,15 +679,39 @@ export async function syncOmniModelsForAgentHome(pi: OmniPI, opts: AgentHomeOpti
 
 function reloadProviderFromModelsJson(pi: OmniPI, agentHome: string, config: OmniConfig): void {
 	try {
-		const provider = readModelsJson(agentHome)?.providers?.[config.providerName];
+		const file = readModelsJson(agentHome);
+		const provider = file?.providers?.[config.providerName];
 		if (!provider) return;
+		if (Array.isArray(provider.models)) {
+			let changed = false;
+			provider.models = provider.models.filter((model: OmniApiModel) => {
+				if (!isNativeCodexWebModel(model)) return true;
+				changed = true;
+				return false;
+			}).map((model: any) => {
+				const api = modelApi(model?.id, config);
+				// Save changes to this opt-in (including rollback), not unrelated legacy fields.
+				if ((api === RESPONSES_API || model?.api === RESPONSES_API) && model?.api !== api) {
+					changed = true;
+					return { ...model, api };
+				}
+				return model;
+			});
+			if (changed) {
+				try {
+					writeModelsJsonAtomic(modelsJsonPath(agentHome), file);
+				} catch (error) {
+					appendConnectionLog(agentHome, { event: "catalog-transport-update", ok: false, error: errorBrief(error) });
+				}
+			}
+		}
 		pi.registerProvider(config.providerName, {
 			...provider,
 			api: PROVIDER_API,
 			models: Array.isArray(provider.models)
 				? provider.models.map((model: any) => ({
 						...model,
-						api: PROVIDER_API,
+						api: modelApi(model.id, config),
 						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, ...model.cost },
 					}))
 				: provider.models,
@@ -656,7 +779,7 @@ function helpText(): string {
 		"/omni sync             Sync models to Ctrl+P / /model picker",
 		"/omni models [search]  Browse models",
 		"/omni log [lines]      Show connection log (default 25)",
-		"/omni test <model>     Smoke-test /v1/chat/completions",
+		"/omni test <model>     Smoke-test the configured Chat Completions or Responses endpoint",
 		"/omni dashboard        Show OmniRoute dashboard URL",
 		"/omni config           Show config paths and current settings",
 		"/omni autosync [status|on|off|<minutes>]  Background model discovery while running",
@@ -703,6 +826,23 @@ async function runSetup(ctx: any, pi: OmniPI, agentHome: string): Promise<OmniCo
 }
 
 async function testChat(config: OmniConfig, model: string, agentHome?: string): Promise<string> {
+	if (isExplicitNativeCodexWebModel(model, config)) throw new Error(NATIVE_CODEX_WEB_UNSUPPORTED);
+	if (modelApi(model, config) === RESPONSES_API) {
+		const response = await requestJson(config, "/v1/responses", {
+			method: "POST",
+			body: JSON.stringify({ model, input: "Reply with exactly: ok", stream: false, store: false, max_output_tokens: 32 }),
+		}, 20_000, agentHome);
+		if (response?.error || response?.status !== "completed") {
+			const detail = response?.error?.message ?? response?.incomplete_details?.reason ?? response?.status ?? "invalid response";
+			throw new Error(`Responses smoke test did not complete: ${String(detail)}`);
+		}
+		const output: any[] = Array.isArray(response.output) ? response.output : [];
+		const content = output.flatMap((item) => item?.type === "message" && Array.isArray(item.content) ? item.content : [])
+			.filter((part) => part?.type === "output_text" && typeof part.text === "string")
+			.map((part) => part.text).join("").trim();
+		if (!content) throw new Error("Responses smoke test returned no output text.");
+		return content;
+	}
 	const data = await requestJson(
 		config,
 		"/v1/chat/completions",
@@ -808,6 +948,10 @@ export async function createOmniExtension(pi: OmniPI, opts: AgentHomeOptions): P
 
 	pi.on("model_select", async (event: any, ctx: any) => {
 		const id = event.model?.id;
+		if (event.model?.provider === config.providerName && typeof id === "string" && isExplicitNativeCodexWebModel(id, config)) {
+			ctx.ui.notify(NATIVE_CODEX_WEB_UNSUPPORTED, "warning");
+			return;
+		}
 		if (id) ctx.ui.setStatus("omni", `→ ${id}`);
 	});
 
@@ -902,6 +1046,7 @@ export async function createOmniExtension(pi: OmniPI, opts: AgentHomeOptions): P
 				}
 
 				if (sub === "models") {
+					if (isExplicitNativeCodexWebModel(rest.join(" "), config)) return ctx.ui.notify(NATIVE_CODEX_WEB_UNSUPPORTED, "warning");
 					const models = await discoverModels(config, agentHome).catch(() => []);
 					return ctx.ui.notify(
 						[`OmniRoute models (${models.length})`, "", ...modelLines(models, rest.join(" "))].join("\n"),
@@ -944,6 +1089,7 @@ export async function createOmniExtension(pi: OmniPI, opts: AgentHomeOptions): P
 							`Server:   ${config.serverUrl}`,
 							`Provider: ${config.providerName}`,
 							`Auto-sync: ${formatAutoSync(config.autoSyncIntervalMinutes)}`,
+							`Responses models: ${(config.responsesModels ?? []).join(", ") || "(none; Chat Completions only)"}`,
 						].join("\n"),
 						"info",
 					);

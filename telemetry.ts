@@ -73,9 +73,17 @@ function isOmniRouteUrl(requestUrl: string, serverUrl: string | undefined): bool
 }
 
 export function parseGatewayTelemetry(headers: Headers, body: unknown): GatewayTelemetry {
-  const record = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-  const usage = record.usage;
-  const usageRecord = usage && typeof usage === "object" ? (usage as Record<string, unknown>) : {};
+  const envelope = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  // Standard Responses SSE terminal events carry usage and model inside `response`.
+  // Gateway top-level metrics (when present) and explicit headers retain priority.
+  const terminalResponse = ["response.completed", "response.incomplete", "response.failed"].includes(String(envelope.type));
+  const nested = terminalResponse && envelope.response && typeof envelope.response === "object"
+    ? envelope.response as Record<string, unknown> : {};
+  const record = { ...nested, ...envelope };
+  const nestedUsage = nested.usage && typeof nested.usage === "object" ? nested.usage as Record<string, unknown> : {};
+  const outerUsage = envelope.usage && typeof envelope.usage === "object" ? envelope.usage as Record<string, unknown> : {};
+  const usage = { ...nestedUsage, ...outerUsage };
+  const usageRecord = usage;
   const telemetry: GatewayTelemetry = {};
   const toks = positiveNumber(header(headers, OMNIROUTE_TELEMETRY_HEADERS.tokensPerSecond)) ?? tokensPerSecondFromUsage(usage);
   if (toks !== undefined) telemetry.tokensPerSecond = toks;
