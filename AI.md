@@ -50,13 +50,15 @@ Do not create duplicate providers unless explicitly asked.
 
 ### Provider API
 
-All synced models register with:
+All compatible synced models register with:
 
 ```ts
 const PROVIDER_API = "openai-completions";
 ```
 
 The extension does not proxy chat requests. The host sends requests directly to OmniRoute, preserving native SSE streaming and native `tool_calls`.
+
+`isNativeCodexWebIdentifier()` / `isNativeCodexWebModel()` identify the `chatgpt-web-codex` and `cgpt-codex` native-only routes in explicit IDs and provider metadata. Do not map them to generic Responses or manufacture verified Codex identities. Keep ordinary `chatgpt-web`, `codex` and `cx` models compatible with the existing API. Opaque combinations are not identifiable from the ordinary catalog. `/omni test` provides an early diagnostic for the known direct IDs.
 
 ### Prime Agent manifest behavior
 
@@ -69,12 +71,12 @@ Read in this order:
 1. `createOmniExtension()` — shared factory used by `compat.ts` and `omp.ts`.
 2. `compat.ts` — selects Prime's home when `PRIME_AGENT_CODING_AGENT_DIR` is set, otherwise Pi's home.
 3. `runSetup()` — setup flow, health probe, provider registration, config save.
-4. `fetchSyncedModels()` — fetches `/v1/models`, filters chat-capable models, maps metadata and pricing.
+4. `fetchSyncedModels()` — fetches `/v1/models`, filters chat-capable models and excludes identified native-only Codex web routes, maps metadata and pricing.
 5. `normalizeCost()` — maps OmniRoute `pricing` into host model `cost`.
 6. `discoverModels()` — combines auto models with synced models.
 7. `buildProviderModelConfig()` — converts a synced model into host provider config.
 8. `persistModelsJson()` — updates only `providers[providerName]` in `models.json`.
-9. `reloadProviderFromModelsJson()` — loads saved catalog and normalizes legacy API identifiers.
+9. `reloadProviderFromModelsJson()` — loads saved catalog, prunes stale known native-only Codex web entries and normalizes legacy API identifiers.
 10. `checkHealth()` / `isOmniRouteReachableHttpStatus()` — treat HTTP `< 500` as reachable.
 
 ## Catalog autosync

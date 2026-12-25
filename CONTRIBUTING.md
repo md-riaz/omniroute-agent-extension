@@ -80,6 +80,7 @@ For model sync changes:
 - `/omni sync` writes models to `~/.pi/agent/models.json`.
 - Web-synced models get `tool_calling:false` even when `-web` only appears in OmniRoute `owned_by`/provider metadata.
 - Normal models do not get forced into prompt mode.
+- Native-only browser bridge IDs/aliases are absent from fresh and cached catalogs; direct tests explain incompatibility without fetching completions. Ordinary ChatGPT Web/Codex and other models stay unchanged.
 
 For prompt tool changes:
 

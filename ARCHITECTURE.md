@@ -45,7 +45,7 @@ Saved provider shape:
 ```text
 /omni sync
   -> GET {OMNI_URL}/v1/models
-  -> filter non-chat/image-only models
+  -> filter non-chat/image-only and explicitly identified native Codex web-only routes
   -> normalize input modalities
   -> copy context/max token/reasoning metadata
   -> map OmniRoute pricing into host model cost
@@ -90,13 +90,15 @@ The quiet startup sync does not depend on the repeating timer setting; `autoSync
 
 ## Request routing
 
-All synced models use the host's built-in OpenAI-compatible provider:
+All synced, compatible chat models use the host's built-in OpenAI-compatible provider:
 
 ```ts
 const PROVIDER_API = "openai-completions";
 ```
 
 The extension does not proxy or rewrite chat requests. The host sends requests directly to OmniRoute, so native SSE streaming and native `tool_calls` stay intact.
+
+The `chatgpt-web-codex` provider (alias `cgpt-codex`) depends on OmniRoute's verified native Codex Responses protocol, so generic Responses support would not by itself make it compatible. `isNativeCodexWebModel()` detects the explicit provider identity in model IDs or catalog metadata; `reloadProviderFromModelsJson()` also removes known stale entries from the managed provider without rewriting unrelated providers. The `/omni test` command refuses explicit native-only IDs before dispatch, and model selection warns if a stale known route is selected. Ordinary `chatgpt-web`, `codex` / `cx`, and unidentified server-side combos keep their current routing. Opaque combos may still contain incompatible targets; server-side composition is not visible in the model catalog.
 
 ## Gateway telemetry
 

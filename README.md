@@ -14,7 +14,7 @@ Connect to your local or remote OmniRoute server and route queries across 44+ LL
 - **Model sync** — push OmniRoute models into the `Ctrl+P` / `/model` picker with full metadata: context windows, max tokens, reasoning, vision capabilities, and per-model cost. Use include/exclude filters when OmniRoute advertises more models than you want in the picker.
 - **Catalog autosync** — one quiet sync runs when a configured session starts. Repeating background sync is off by default and can be enabled with `/omni autosync on` for a 60-minute interval, with a 5-minute minimum.
 - **Cost tracking** — OmniRoute `pricing` values from `/v1/models` are written into host model `cost`, so priced models no longer show as `$0`.
-- **Native tool calls** — the host's built-in `openai-completions` handler runs every request, so you get real SSE streaming and native `tool_calls` for all models.
+- **Native tool calls** — the host's built-in `openai-completions` handler runs every request, so you get real SSE streaming and native `tool_calls` for Chat Completions-compatible models.
 - **Smart sorting** — models grouped by provider prefix, auto-routing models (`auto`, `auto/coding`, etc.) always first.
 - **Gateway telemetry** — after each turn, surface OmniRoute-resolved tok/s, cost, and routed model/provider when the gateway sends them. tok/s is never computed as tokens/latency. Missing values stay unavailable until OmniRoute emits them.
 - **Health monitoring** — periodic reachability checks with status bar indicators. The extension tries `/api/health/ping` first and falls back to `/v1/models`, so older OmniRoute servers still work.
@@ -169,6 +169,14 @@ OMNIROUTE_EXCLUDE_MODELS="*/deprecated*,*/free-trial*"
 
 Built-in `auto` routing models stay visible by default unless an exclude pattern matches them.
 
+### ChatGPT Web (Codex) compatibility
+
+OmniRoute's `chatgpt-web-codex/*` (also `cgpt-codex/*`) is a distinct browser-backed bridge, not the standard ChatGPT Web or Codex provider. Its [native request gate](https://github.com/cheaper-inference/OmniRoute/blob/1644dcc888f310047d4938f003ea535579475485/open-sse/executors/chatgpt-web-codex.ts#L364-L386) requires a verified Codex client, `/v1/responses`, matching thread/turn metadata and native tool flow. Changing the API path to generic OpenAI Responses is not enough; Pi, OMP and Prime through this extension do not implement that native client protocol.
+
+The extension now omits those identified routes from sync and cached models (including identified provider metadata aliases), even if an include pattern matches. `/omni test chatgpt-web-codex/luna` and `/omni test cgpt-codex/think` explain that incompatibility instead of sending a completion request. This avoids advertising the unusable route that produced the `totalTokens` error reported in [#38](https://github.com/md-riaz/omniroute-agent-extension/issues/38). A manually configured opaque OmniRoute combo or alias can still contain such a target; the extension cannot determine its server-side composition from the ordinary catalog, so do not use native-only targets in combos intended for this extension.
+
+For Pi/OMP/Prime, select a model your OmniRoute server actually advertises for ordinary Chat Completions, such as `chatgpt-web/gpt-5.6-luna-free` from the standard ChatGPT Web provider (if available), or a model from the regular `codex/*` / `cx/*` provider. Use the official Codex CLI with OmniRoute for the native-only browser bridge. Run `/omni sync` to refresh your available models. This does not claim additional usage allowance or support for every model/account.
+
 ## Agent Tools
 
 Two tools the LLM can call directly:
@@ -178,7 +186,7 @@ Two tools the LLM can call directly:
 
 ## How It Works
 
-The extension registers OmniRoute as an `openai-completions` provider. After `/omni sync`, all models appear in the picker. Every request is handled natively by the host's built-in `openai-completions` handler — real SSE streaming, native `tool_calls`, no middleware.
+The extension registers OmniRoute as an `openai-completions` provider. After `/omni sync`, compatible chat models appear in the picker. Every request is handled natively by the host's built-in `openai-completions` handler — real SSE streaming, native `tool_calls`, no middleware.
 
 ```text
 agent
