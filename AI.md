@@ -10,7 +10,7 @@ It does four jobs:
 
 1. `/omni setup` saves OmniRoute URL/API key into the selected agent home and tests protected endpoints with the entered key.
 2. `/omni sync` fetches OmniRoute `/v1/models` and syncs models into the host `/model` picker. Configured sessions also perform one quiet sync on startup; repeating autosync is off unless the user enables it.
-3. The extension registers one `omni` provider that routes through the host's built-in `openai-completions` handler.
+3. The extension registers one `omni` provider with a host-native `openai-completions` default and model-level opt-in to `openai-responses`.
 4. Gateway telemetry reports OmniRoute tok/s, cost, token counts, cache state, and routed model/provider when the gateway emits them.
 
 ## Files
@@ -50,13 +50,14 @@ Do not create duplicate providers unless explicitly asked.
 
 ### Provider API
 
-All synced models register with:
+The provider default remains:
 
 ```ts
 const PROVIDER_API = "openai-completions";
+const RESPONSES_API = "openai-responses";
 ```
 
-The extension does not proxy chat requests. The host sends requests directly to OmniRoute, preserving native SSE streaming and native `tool_calls`.
+The `responsesModels` config (env override `OMNIROUTE_RESPONSES_MODELS`) and `usesResponses()` / `modelApi()` select the model API. Keep that opt-in explicit, including when reloading the cache; do not infer generic support from provider metadata or manufacture verified Codex client identity. `isNativeOnlyResponsesModel()` keeps known native-only routes out of the generic model catalog independently of opt-in. The extension does not proxy inference requests. The host sends requests directly to OmniRoute, preserving native SSE streaming and native `tool_calls`.
 
 ### Prime Agent manifest behavior
 
@@ -69,12 +70,13 @@ Read in this order:
 1. `createOmniExtension()` — shared factory used by `compat.ts` and `omp.ts`.
 2. `compat.ts` — selects Prime's home when `PRIME_AGENT_CODING_AGENT_DIR` is set, otherwise Pi's home.
 3. `runSetup()` — setup flow, health probe, provider registration, config save.
-4. `fetchSyncedModels()` — fetches `/v1/models`, filters chat-capable models, maps metadata and pricing.
+4. `fetchSyncedModels()` — fetches `/v1/models`, filters chat-capable models, rejects known native-only routes, maps metadata and pricing.
 5. `normalizeCost()` — maps OmniRoute `pricing` into host model `cost`.
 6. `discoverModels()` — combines auto models with synced models.
 7. `buildProviderModelConfig()` — converts a synced model into host provider config.
 8. `persistModelsJson()` — updates only `providers[providerName]` in `models.json`.
-9. `reloadProviderFromModelsJson()` — loads saved catalog and normalizes legacy API identifiers.
+9. `reloadProviderFromModelsJson()` — reloads persisted catalog, derives transport from current config, normalizes legacy API identifiers and saves changed opt-ins.
+   The real SDK fixture is `test/omp-responses.integration.ts`; run it separately with Bun. Gateway telemetry reads terminal Responses nested usage without changing the stream.
 10. `checkHealth()` / `isOmniRouteReachableHttpStatus()` — treat HTTP `< 500` as reachable.
 
 ## Catalog autosync
@@ -164,7 +166,7 @@ compat ok
 ## Pitfalls
 
 - Do not reintroduce the old `index.ts` single-entry architecture.
-- Do not revive prompt-emulated tool routing unless explicitly asked; current routing uses host-native `openai-completions`.
+- Do not revive prompt-emulated tool routing unless explicitly asked; current routing uses host-native Chat Completions or explicitly selected standard Responses.
 - Do not put `omp.ts` under `pi.extensions`; OMP belongs under `omp.extensions`.
 - Do not remove Prime support when porting old PRs.
 - Do not derive tok/s locally from latency.

@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Add explicit per-model standard OpenAI Responses API support via `responsesModels` / `OMNIROUTE_RESPONSES_MODELS`, using the host-native adapter and keeping Chat Completions as the default. Smoke tests follow the selected endpoint; known native-only Codex browser routes are excluded from the generic model catalog.
+
 ### Fixed
 
+- Capture nested usage in standard Responses terminal SSE events without changing the stream or overriding gateway metrics.
 - Capture streaming `usage.tokens_per_second` as each SSE chunk arrives, so a client that stops at `data: [DONE]` still reports OmniRoute tok/s.
 - Use one Pi-compatible entrypoint that selects Prime's agent home through `PRIME_AGENT_CODING_AGENT_DIR`, otherwise Pi's. This prevents duplicate OmniRoute tools and commands while preserving direct GitHub installation for Pi, OMP, and Prime Agent.
 

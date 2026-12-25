@@ -49,6 +49,7 @@ Saved provider shape:
   -> normalize input modalities
   -> copy context/max token/reasoning metadata
   -> map OmniRoute pricing into host model cost
+  -> apply explicit per-model Responses opt-in; skip known native-only bridge models
   -> write config.providers.omni.models
   -> refresh host model registry
   -> re-register omni provider
@@ -90,17 +91,22 @@ The quiet startup sync does not depend on the repeating timer setting; `autoSync
 
 ## Request routing
 
-All synced models use the host's built-in OpenAI-compatible provider:
+All synced models use the host's built-in OpenAI-compatible provider, with a Chat Completions default and per-model override:
 
 ```ts
 const PROVIDER_API = "openai-completions";
+const RESPONSES_API = "openai-responses";
 ```
 
-The extension does not proxy or rewrite chat requests. The host sends requests directly to OmniRoute, so native SSE streaming and native `tool_calls` stay intact.
+`responsesModels` comes from saved config or the `OMNIROUTE_RESPONSES_MODELS` environment override. `modelApi()` derives the model API using the same glob semantics as include/exclude filters. Unmatched models still use Chat Completions; cached startup derives transport again so removing an opt-in also reverts the cached registration. Only changed managed catalog entries are rewritten; unrelated providers are preserved.
+
+The extension does not proxy or rewrite inference requests. The host sends requests directly to OmniRoute and handles SSE, tool calls/results, usage, and errors. `/omni test` selects the configured endpoint; its Responses smoke request validates the standard completed response and extracts output text from message content. Errors are not retried through the other transport.
+
+The catalog excludes known native-only `chatgpt-web-codex` / `cgpt-codex` IDs and catalog metadata. Those routes require verified Codex client identity and thread/turn context. Generic Responses does not fulfill that contract. Unknown server-side combo/alias composition cannot be inferred from model ID alone.
 
 ## Gateway telemetry
 
-After inference, the extension wraps host `fetch` for OmniRoute `/v1/chat/completions`, `/v1/responses`, and `/v1/messages` calls.
+After inference, the extension wraps host `fetch` for OmniRoute `/v1/chat/completions`, `/v1/responses`, and `/v1/messages` calls. Standard Responses terminal SSE events carry model and usage under `response`; the telemetry reader extracts that payload while preserving explicit gateway top-level metrics and header precedence. It never sums usage across events or estimates tok/s.
 
 It captures:
 
@@ -113,7 +119,7 @@ The stream wrapper passes chunks through unchanged. It never derives tok/s from 
 
 ## Model persistence
 
-`persistModelsJson()` preserves existing `models.json` content and replaces only `providers[providerName]`. Legacy catalog entries from earlier Pi-only releases are normalized to `openai-completions` on load.
+`persistModelsJson()` preserves existing `models.json` content and replaces only `providers[providerName]`. Legacy catalog entries from earlier Pi-only releases are normalized to `openai-completions` on load unless their model ID is explicitly opted into standard Responses.
 
 ## Health checks
 

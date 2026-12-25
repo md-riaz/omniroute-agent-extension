@@ -41,6 +41,7 @@ interface OmniConfig {
 	autoSyncIntervalMinutes?: number;
 	includeModels?: string[];
 	excludeModels?: string[];
+	responsesModels?: string[];
 }
 
 interface OmniApiModel {
@@ -61,6 +62,7 @@ interface OmniApiModel {
 	pricing?: { input?: number; output?: number; cached?: number; cache_creation?: number };
 	type?: string;
 	provider?: string;
+	parent?: string;
 }
 
 type SyncedModel = {
@@ -77,7 +79,7 @@ type SyncedModel = {
 type ProviderModelConfig = {
 	id: string;
 	name: string;
-	api: string;
+	api: ModelApi;
 	reasoning: boolean;
 	input: string[];
 	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
@@ -87,6 +89,8 @@ type ProviderModelConfig = {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const PROVIDER_API = "openai-completions";
+const RESPONSES_API = "openai-responses";
+type ModelApi = typeof PROVIDER_API | typeof RESPONSES_API;
 const AUTO_MODELS = [
 	"auto",
 	"auto/coding",
@@ -218,6 +222,7 @@ export function sanitizeConfig(input: Partial<OmniConfig>): OmniConfig {
 		),
 		includeModels: parseModelGlobs(process.env.OMNIROUTE_INCLUDE_MODELS ?? input.includeModels),
 		excludeModels: parseModelGlobs(process.env.OMNIROUTE_EXCLUDE_MODELS ?? input.excludeModels),
+		responsesModels: parseModelGlobs(process.env.OMNIROUTE_RESPONSES_MODELS ?? input.responsesModels),
 	};
 }
 
@@ -464,7 +469,9 @@ async function fetchSyncedModels(config: OmniConfig, agentHome?: string): Promis
 
 	for (const m of rawModels) {
 		const id = typeof m === "string" ? m : m?.id;
-		if (!id || !isPiChatModel(m)) continue;
+		if (typeof id !== "string" || !id || !isPiChatModel(m)) continue;
+		// Generic clients cannot use the native-only browser bridge on either API.
+		if (isNativeOnlyResponsesModel(m)) continue;
 
 		const synced: SyncedModel = { id, name: m.name ?? id, owned_by: m.owned_by };
 
@@ -495,11 +502,11 @@ async function fetchSyncedModels(config: OmniConfig, agentHome?: string): Promis
 		.map(({ owned_by: _owned_by, ...rest }) => rest);
 }
 
-function buildProviderModelConfig(m: SyncedModel): ProviderModelConfig {
+function buildProviderModelConfig(m: SyncedModel, config: OmniConfig): ProviderModelConfig {
 	return {
 		id: m.id,
 		name: m.name,
-		api: PROVIDER_API,
+		api: modelApi(m.id, config),
 		reasoning: m.reasoning ?? false,
 		input: m.input ?? ["text"],
 		cost: m.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -508,11 +515,11 @@ function buildProviderModelConfig(m: SyncedModel): ProviderModelConfig {
 	};
 }
 
-function buildAutoModel(id: string): ProviderModelConfig {
+function buildAutoModel(id: string, config: OmniConfig): ProviderModelConfig {
 	return {
 		id,
 		name: id,
-		api: PROVIDER_API,
+		api: modelApi(id, config),
 		reasoning: id === "auto/coding" || id === "auto/smart",
 		input: ["text", "image"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -526,6 +533,27 @@ function globMatches(value: string, pattern: string): boolean {
 	return new RegExp(`^${escaped}$`).test(value);
 }
 
+// Explicit per-model opt-in, independent of include/exclude filters. Never infer
+// a generic client transport from provider names or reasoning flags.
+function usesResponses(id: unknown, config: OmniConfig): boolean {
+	return typeof id === "string" && (config.responsesModels ?? []).some((pattern) => globMatches(id, pattern));
+}
+
+function isNativeOnlyResponsesId(value: unknown): boolean {
+	if (typeof value !== "string") return false;
+	const prefix = value.trim().toLowerCase().split("/", 1)[0];
+	return prefix === "chatgpt-web-codex" || prefix === "cgpt-codex";
+}
+
+function isNativeOnlyResponsesModel(model: OmniApiModel | string): boolean {
+	return typeof model === "string" ? isNativeOnlyResponsesId(model)
+		: !!model && [model.id, model.owned_by, model.provider, model.parent].some(isNativeOnlyResponsesId);
+}
+
+function modelApi(id: unknown, config: OmniConfig): ModelApi {
+	return usesResponses(id, config) && !isNativeOnlyResponsesId(id) ? RESPONSES_API : PROVIDER_API;
+}
+
 function shouldIncludeModel(id: string, config: OmniConfig): boolean {
 	const includes = config.includeModels ?? [];
 	const excludes = config.excludeModels ?? [];
@@ -537,8 +565,8 @@ function shouldIncludeModel(id: string, config: OmniConfig): boolean {
 async function discoverModels(config: OmniConfig, agentHome?: string): Promise<ProviderModelConfig[]> {
 	const synced = (await fetchSyncedModels(config, agentHome)).filter((m) => shouldIncludeModel(m.id, config));
 	const syncedIds = new Set(synced.map((m) => m.id));
-	const autoModels = AUTO_MODELS.filter((id) => !syncedIds.has(id) && shouldIncludeModel(id, config)).map(buildAutoModel);
-	return [...autoModels, ...synced.map(buildProviderModelConfig)];
+	const autoModels = AUTO_MODELS.filter((id) => !syncedIds.has(id) && shouldIncludeModel(id, config)).map((id) => buildAutoModel(id, config));
+	return [...autoModels, ...synced.map((model) => buildProviderModelConfig(model, config))];
 }
 
 function buildProviderEntry(config: OmniConfig, models: ProviderModelConfig[]): any {
@@ -580,15 +608,39 @@ export async function syncOmniModelsForAgentHome(pi: OmniPI, opts: AgentHomeOpti
 
 function reloadProviderFromModelsJson(pi: OmniPI, agentHome: string, config: OmniConfig): void {
 	try {
-		const provider = readModelsJson(agentHome)?.providers?.[config.providerName];
+		const file = readModelsJson(agentHome);
+		const provider = file?.providers?.[config.providerName];
 		if (!provider) return;
+		if (Array.isArray(provider.models)) {
+			let changed = false;
+			provider.models = provider.models.filter((model: OmniApiModel) => {
+				if (!isNativeOnlyResponsesModel(model)) return true;
+				changed = true;
+				return false;
+			}).map((model: any) => {
+				const api = modelApi(model?.id, config);
+				// Save changes to this opt-in (including rollback), not unrelated legacy fields.
+				if ((api === RESPONSES_API || model?.api === RESPONSES_API) && model?.api !== api) {
+					changed = true;
+					return { ...model, api };
+				}
+				return model;
+			});
+			if (changed) {
+				try {
+					writeFileSync(modelsJsonPath(agentHome), JSON.stringify(file, null, 2));
+				} catch (error) {
+					appendConnectionLog(agentHome, { event: "catalog-transport-update", ok: false, error: errorBrief(error) });
+				}
+			}
+		}
 		pi.registerProvider(config.providerName, {
 			...provider,
 			api: PROVIDER_API,
 			models: Array.isArray(provider.models)
 				? provider.models.map((model: any) => ({
 						...model,
-						api: PROVIDER_API,
+						api: modelApi(model.id, config),
 						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, ...model.cost },
 					}))
 				: provider.models,
@@ -656,7 +708,7 @@ function helpText(): string {
 		"/omni sync             Sync models to Ctrl+P / /model picker",
 		"/omni models [search]  Browse models",
 		"/omni log [lines]      Show connection log (default 25)",
-		"/omni test <model>     Smoke-test /v1/chat/completions",
+		"/omni test <model>     Smoke-test the configured Chat Completions or Responses endpoint",
 		"/omni dashboard        Show OmniRoute dashboard URL",
 		"/omni config           Show config paths and current settings",
 		"/omni autosync [status|on|off|<minutes>]  Background model discovery while running",
@@ -703,6 +755,26 @@ async function runSetup(ctx: any, pi: OmniPI, agentHome: string): Promise<OmniCo
 }
 
 async function testChat(config: OmniConfig, model: string, agentHome?: string): Promise<string> {
+	const hostPrefix = `${config.providerName}/`;
+	if (isNativeOnlyResponsesId(model) || (model.startsWith(hostPrefix) && isNativeOnlyResponsesId(model.slice(hostPrefix.length)))) {
+		throw new Error("ChatGPT Web (Codex) requires a verified native Codex client; generic Responses and Chat Completions are unsupported for that bridge.");
+	}
+	if (modelApi(model, config) === RESPONSES_API) {
+		const response = await requestJson(config, "/v1/responses", {
+			method: "POST",
+			body: JSON.stringify({ model, input: "Reply with exactly: ok", stream: false, store: false, max_output_tokens: 32 }),
+		}, 20_000, agentHome);
+		if (response?.error || response?.status !== "completed") {
+			const detail = response?.error?.message ?? response?.incomplete_details?.reason ?? response?.status ?? "invalid response";
+			throw new Error(`Responses smoke test did not complete: ${String(detail)}`);
+		}
+		const output: any[] = Array.isArray(response.output) ? response.output : [];
+		const content = output.flatMap((item) => item?.type === "message" && Array.isArray(item.content) ? item.content : [])
+			.filter((part) => part?.type === "output_text" && typeof part.text === "string")
+			.map((part) => part.text).join("").trim();
+		if (!content) throw new Error("Responses smoke test returned no output text.");
+		return content;
+	}
 	const data = await requestJson(
 		config,
 		"/v1/chat/completions",
@@ -944,6 +1016,7 @@ export async function createOmniExtension(pi: OmniPI, opts: AgentHomeOptions): P
 							`Server:   ${config.serverUrl}`,
 							`Provider: ${config.providerName}`,
 							`Auto-sync: ${formatAutoSync(config.autoSyncIntervalMinutes)}`,
+							`Responses models: ${(config.responsesModels ?? []).join(", ") || "(none; Chat Completions only)"}`,
 						].join("\n"),
 						"info",
 					);

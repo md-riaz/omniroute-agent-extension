@@ -14,12 +14,12 @@ Connect to your local or remote OmniRoute server and route queries across 44+ LL
 - **Model sync** — push OmniRoute models into the `Ctrl+P` / `/model` picker with full metadata: context windows, max tokens, reasoning, vision capabilities, and per-model cost. Use include/exclude filters when OmniRoute advertises more models than you want in the picker.
 - **Catalog autosync** — one quiet sync runs when a configured session starts. Repeating background sync is off by default and can be enabled with `/omni autosync on` for a 60-minute interval, with a 5-minute minimum.
 - **Cost tracking** — OmniRoute `pricing` values from `/v1/models` are written into host model `cost`, so priced models no longer show as `$0`.
-- **Native tool calls** — the host's built-in `openai-completions` handler runs every request, so you get real SSE streaming and native `tool_calls` for all models.
+- **Native tool calls** — the host's built-in handlers provide SSE streaming and native tools with compatible models. Chat Completions is the default; standard Responses API is an explicit per-model opt-in.
 - **Smart sorting** — models grouped by provider prefix, auto-routing models (`auto`, `auto/coding`, etc.) always first.
 - **Gateway telemetry** — after each turn, surface OmniRoute-resolved tok/s, cost, and routed model/provider when the gateway sends them. tok/s is never computed as tokens/latency. Missing values stay unavailable until OmniRoute emits them.
 - **Health monitoring** — periodic reachability checks with status bar indicators. The extension tries `/api/health/ping` first and falls back to `/v1/models`, so older OmniRoute servers still work.
 - **Connection log** — every failed or abnormally slow connection attempt is appended as a JSON line to `<agent-home>/<state>/connection.log` for infra debugging; `ms` timings expose server cold starts, error fields include the fetch `cause` (e.g. `ECONNRESET`, `ETIMEDOUT`, TLS errors).
-- **Env overrides** — `OMNIROUTE_URL`, `OMNIROUTE_API_KEY`, `OMNIROUTE_PROVIDER_NAME`, `OMNIROUTE_INCLUDE_MODELS`, and `OMNIROUTE_EXCLUDE_MODELS` skip the setup wizard entirely.
+- **Env overrides** — `OMNIROUTE_URL`, `OMNIROUTE_API_KEY`, `OMNIROUTE_PROVIDER_NAME`, `OMNIROUTE_INCLUDE_MODELS`, `OMNIROUTE_EXCLUDE_MODELS`, and `OMNIROUTE_RESPONSES_MODELS` skip the setup wizard entirely.
 
 ## Installation
 
@@ -82,7 +82,7 @@ Synced models are written to `~/.omp/agent/models.json`, `~/.pi/agent/models.jso
 | `/omni sync` | Fetch `/v1/models` and register models in the picker |
 | `/omni models [search]` | Browse synced models with optional keyword filter |
 | `/omni log [lines]` | Show recent connection log entries from `connection.log` |
-| `/omni test <model>` | Smoke-test `/v1/chat/completions` with a specific model |
+| `/omni test <model>` | Smoke-test the configured `/v1/chat/completions` or `/v1/responses` endpoint with a specific model |
 | `/omni dashboard` | Show the OmniRoute dashboard URL |
 | `/omni config` | Show config, models.json, and connection log paths with current settings |
 | `/omni autosync [status\|on\|off\|<minutes>]` | View or change background catalog autosync. `on` means every 60 minutes; minimum accepted interval is 5 minutes. |
@@ -169,6 +169,28 @@ OMNIROUTE_EXCLUDE_MODELS="*/deprecated*,*/free-trial*"
 
 Built-in `auto` routing models stay visible by default unless an exclude pattern matches them.
 
+## Standard Responses API
+
+Chat Completions remains the default for existing installations. If a model advertised by your OmniRoute gateway accepts the **standard OpenAI Responses API** through `/v1/responses`, opt it in with an exact model ID (recommended) or model glob in the extension's config file:
+
+```json
+{
+  "responsesModels": ["my-provider/my-responses-model"]
+}
+```
+
+Or set a comma-separated environment override:
+
+```bash
+OMNIROUTE_RESPONSES_MODELS="my-provider/my-responses-model"
+```
+
+Run `/omni sync`, then select the model normally in the existing `omni` provider. `/omni test my-provider/my-responses-model` uses the same selected endpoint, with a standard non-streaming Responses request. `/omni config` shows the active Responses patterns. All unmatched models (including built-in auto routes) continue to use Chat Completions. Include/exclude filters still control which models are visible. The environment variable wins over saved configuration, even when empty. To revert, clear the list (and any environment override), then run `/omni sync` or restart; cached transport selections are refreshed without requiring a live gateway.
+
+The extension uses the agent host's existing `openai-responses` adapter for streaming text, function calls, tool results, usage and errors. It does not emulate clients, convert streams, change API credentials, or retry a failed Responses request through Chat Completions. This is an explicit opt-in, not auto-discovery of provider protocol support. Use only model IDs known to support the standard endpoint, not a blanket `*` or opaque server-side combo unless its transport is verified.
+
+OmniRoute's browser-backed `chatgpt-web-codex/*` (alias `cgpt-codex/*`) requires verified native Codex client metadata, not generic Responses. Known native-only IDs or catalog provider metadata are excluded from the generic model catalog even with Responses disabled; `/omni test` rejects those direct IDs before making a request. Use a standard supported gateway model for this feature. Opaque aliases cannot always be identified from the catalog; the extension does not fabricate or bypass native client verification.
+
 ## Agent Tools
 
 Two tools the LLM can call directly:
@@ -178,7 +200,7 @@ Two tools the LLM can call directly:
 
 ## How It Works
 
-The extension registers OmniRoute as an `openai-completions` provider. After `/omni sync`, all models appear in the picker. Every request is handled natively by the host's built-in `openai-completions` handler — real SSE streaming, native `tool_calls`, no middleware.
+The extension registers one OmniRoute provider with `openai-completions` as the default API. Models explicitly opted into Responses use the host's built-in `openai-responses` handler. Both transports use the same gateway URL and normal model picker; there is no middleware or protocol fallback.
 
 ```text
 agent
@@ -207,6 +229,7 @@ auto/cheap   auto/offline   auto/smart   auto/lkgp
 | `OMNIROUTE_AUTO_SYNC_INTERVAL_MINUTES` | Optional background catalog sync interval in minutes. `0` disables repeating autosync; values from `1` to `4` clamp to `5`. |
 | `OMNIROUTE_INCLUDE_MODELS` | Optional comma-separated model globs to keep, for example `openai/*,anthropic/*`. |
 | `OMNIROUTE_EXCLUDE_MODELS` | Optional comma-separated model globs to hide, for example `*/deprecated*`. |
+| `OMNIROUTE_RESPONSES_MODELS` | Optional comma-separated model IDs/globs to opt into standard Responses; empty means Chat Completions only. |
 | `OMNIROUTE_ALLOW_API_KEY_COMMAND` | Set to `true` or `1` to allow `apiKey` values beginning with `!` to run as commands. Disabled by default. |
 
 When any of these are set, `/omni setup` is not required.
@@ -217,6 +240,14 @@ When any of these are set, `/omni setup` is not required.
 npm run typecheck   # tsc — zero errors expected
 npm run smoke       # import check for omp.ts and compat.ts
 ```
+
+To exercise the actual pinned Oh My Pi SDK adapter with a synthetic local gateway, install dependencies and use Bun 1.3.14 or a compatible version:
+
+```bash
+bun test/omp-responses.integration.ts
+```
+
+This isolated fixture uses no real provider credentials and is separate from the portable Node test suite.
 
 ## Release checklist
 
